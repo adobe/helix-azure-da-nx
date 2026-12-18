@@ -256,7 +256,7 @@ describe('nx-ew-actions', () => {
     beforeEach(() => {
       originalHref = window.location.href;
       window.history.replaceState(null, '', '/form');
-      restoreFetch = installFetch({ '/sidekick/': {} });
+      restoreFetch = installFetch({ '/org/sites/site/sidekick': {} });
     });
     afterEach(() => window.history.replaceState(null, '', originalHref));
 
@@ -316,7 +316,7 @@ describe('nx-ew-actions', () => {
     const aemPath = '/org/site/docs/page';
     let meta;
 
-    beforeEach(() => { restoreFetch = installFetch({ '/sidekick/': {} }); });
+    beforeEach(() => { restoreFetch = installFetch({ '/org/sites/site/sidekick': {} }); });
     afterEach(() => meta?.remove());
 
     ['preview', 'publish'].forEach((action) => {
@@ -474,7 +474,7 @@ describe('nx-ew-actions', () => {
     });
 
     it('keeps the original document path when navigating during preview', async () => {
-      restoreFetch = installFetch({ '/sidekick/': {} });
+      restoreFetch = installFetch({ '/org/sites/site/sidekick': {} });
       sinon.stub(aem, 'preview').resolves(new Response(JSON.stringify({
         preview: { url: 'https://example.com/page' },
       }), { status: 200 }));

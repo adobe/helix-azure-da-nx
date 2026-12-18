@@ -25,6 +25,14 @@ const installFlagsByPath = (byPath) => {
 describe('getEWFlags', () => {
   afterEach(() => restoreFetch());
 
+  it('enables instance routing only through an explicit flag', async () => {
+    installFlagsByPath({ '/instance-site/': [{ key: 'ew.instanceTools', value: 'true' }] });
+    expect(await getCoworkerConfig({ org: 'instance-org', site: 'instance-site' }))
+      .to.include({ enabled: true, instanceTools: true });
+    installFlagsByPath({ '/legacy-instance-site/': [] });
+    expect(await getCoworkerConfig({ org: 'legacy-instance-org', site: 'legacy-instance-site' }))
+      .not.to.have.property('instanceTools');
+  });
   it('returns all ew.* flags merged from org and site configs', async () => {
     installFlagsByPath({
       '/flag-site1/': [{ key: 'ew.canvasDefaultView', value: 'split' }],

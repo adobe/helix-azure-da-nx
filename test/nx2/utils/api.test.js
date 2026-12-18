@@ -59,6 +59,52 @@ describe('api.js', () => {
   });
 
   describe('daFetch', () => {
+    it('does not dispatch an instance write after account replacement', async () => {
+      setMockIms({ userId: 'replacement' });
+      const error = await daFetch({
+        url: `${AEM_API}/source/x/y`,
+        opts: { method: 'POST' },
+        requestContext: { userId: 'original', allowedOrigin: AEM_API, assertActive() {} },
+      }).catch((result) => result);
+      expect(error.message).to.include('user changed');
+      expect(calls).to.have.length(0);
+    });
+
+    it('blocks commercial destinations and cancelled instance writes before fetch', async () => {
+      const requestContext = { userId: 'test-user@AdobeID', allowedOrigin: AEM_API, assertActive() {} };
+      const foreign = await daFetch({ url: `${DA_ADMIN}/source/x/y`, requestContext }).catch((result) => result);
+      expect(foreign.message).to.include('different backend');
+      const controller = new AbortController();
+      controller.abort();
+      const cancelled = await daFetch({
+        url: `${AEM_API}/source/x/y`, requestContext: { ...requestContext, signal: controller.signal },
+      }).catch((result) => result);
+      expect(cancelled.name).to.equal('AbortError');
+      expect(calls).to.have.length(0);
+    });
+
+    it('uses conditional PUT for atomic instance creation', async () => {
+      await source.create({ org: 'acme', site: 'docs', path: '/new.html', body: '<p>New</p>' });
+      expect(lastCall().method).to.equal('PUT');
+      expect(lastCall().headers['If-None-Match']).to.equal('*');
+      expect(lastCall().url).to.equal(`${AEM_API}/acme/sites/docs/source/new.html`);
+    });
+
+    it('rejects redirects for guarded instance requests without changing ordinary fetches', async () => {
+      const { fetch } = window;
+      window.fetch = (url, opts) => {
+        expect(opts.redirect).to.equal('error');
+        return fetch(url, opts);
+      };
+      await daFetch({
+        url: `${AEM_API}/source/x/y`,
+        opts: { method: 'POST' },
+        requestContext: {
+          userId: 'test-user@AdobeID', allowedOrigin: AEM_API, assertActive() {},
+        },
+      });
+    });
+
     it('attaches Authorization for ALLOWED_TOKEN origins', async () => {
       await daFetch({ url: `${DA_ADMIN}/source/x/y` });
       expect(lastCall().headers.Authorization).to.equal('Bearer test-token');

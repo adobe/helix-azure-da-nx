@@ -2,6 +2,8 @@ import { expect } from '@esm-bundle/chai';
 import { loadCachedSkills, fetchSkills } from '../../../../../nx2/blocks/chat-ao/utils/skills.js';
 import { AO_HTTP_BASE, AO_MANIFEST_ID } from '../../../../../nx2/blocks/chat-ao/ao-constants.js';
 import { resetMockIms, setMockIms } from '../../../../../nx2/test/mocks/ims.js';
+import InstanceChatController from '../../../../../nx2/blocks/chat-ao/instance-chat-controller.js';
+import { AEM_API } from '../../../../../nx2/utils/utils.js';
 
 const cacheKey = (tenantId) => `da-chat-ao-skills--${tenantId}`;
 // fetchSkills() -> resolveManifestId() also caches per tenant+user; clear it too.
@@ -92,6 +94,31 @@ describe('fetchSkills', () => {
 
     expect(lastCall().url).to.equal(`${AO_HTTP_BASE}/api/v1/skills?manifest_id=${AO_MANIFEST_ID}`);
     expect(lastCall().headers.authorization).to.equal('Bearer test-token');
+  });
+
+  it('uses the instance proxy and session manifest for instance skills', async () => {
+    const originalUrl = window.location.href;
+    installFetch({ body: JSON.stringify({ flags: [{ key: 'ew.instanceTools', value: 'true' }] }) });
+    setMockIms({
+      projectedProductContext: [{
+        prodCtx: {
+          serviceCode: 'dma_tartan',
+          statusCode: 'ACTIVE',
+          fulfillable_data: JSON.stringify({ region: 'VA7', environment: 'PROD' }),
+        },
+      }],
+    });
+    const controller = new InstanceChatController({ onUpdate() {} });
+    try {
+      history.replaceState(null, '', '#/skills-instance-org/skills-instance-site');
+      controller.setContext({ org: 'skills-instance-org', site: 'skills-instance-site' });
+      await controller._fetchSkills();
+      expect(lastCall().url).to.equal(`${AEM_API}/_coworker/prod-va7/api/v1/skills?manifest_id=cx-coworker`);
+      expect(calls.some(({ url }) => url.startsWith('https://agent-orchestrator-'))).to.equal(false);
+    } finally {
+      controller.destroy();
+      history.replaceState(null, '', originalUrl);
+    }
   });
 
   it('filters out hidden and non-invocable skills, keeping valid names', async () => {

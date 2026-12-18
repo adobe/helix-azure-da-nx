@@ -1,9 +1,10 @@
 import { expect } from '@esm-bundle/chai';
 import {
-  getOrgId, resolveAoHttpBase, resolveAoWsBase, uploadAttachment,
+  getOrgId, resolveAoHttpBase, resolveAoWsBase, uploadAttachment, aoContext,
 } from '../../../../../nx2/blocks/chat-ao/utils/uploads.js';
 import { AO_HTTP_BASE, AO_WS_BASE } from '../../../../../nx2/blocks/chat-ao/ao-constants.js';
 import { setMockIms, resetMockIms } from '../../../../../nx2/test/mocks/ims.js';
+import { AEM_API } from '../../../../../nx2/utils/utils.js';
 
 function withActiveTartan(fulfillableData) {
   return [
@@ -17,6 +18,32 @@ function withActiveTartan(fulfillableData) {
     },
   ];
 }
+
+describe('instance AO REST routing', () => {
+  it('uses the Azure proxy only for an explicitly enabled site', async () => {
+    const originalFetch = window.fetch;
+    const originalUrl = window.location.href;
+    setMockIms({
+      projectedProductContext: withActiveTartan({ region: 'VA7', environment: 'PROD' }),
+    });
+    window.fetch = async (url) => {
+      const flags = url.toString().includes('/proxy-enabled/')
+        ? [{ key: 'ew.instanceTools', value: 'true' }] : [];
+      return Response.json({ flags });
+    };
+    try {
+      history.replaceState(null, '', '#/proxy-org/proxy-enabled');
+      expect((await aoContext()).base).to.equal(`${AEM_API}/_coworker/prod-va7`);
+      history.replaceState(null, '', '#/proxy-org/proxy-disabled');
+      expect((await aoContext()).base)
+        .to.equal('https://agent-orchestrator-prod-va7.adobe.io');
+    } finally {
+      window.fetch = originalFetch;
+      history.replaceState(null, '', originalUrl);
+      resetMockIms();
+    }
+  });
+});
 
 describe('uploads.js getOrgId', () => {
   it('returns the owningEntity from the entry that has one', () => {

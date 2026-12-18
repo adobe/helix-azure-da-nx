@@ -14,6 +14,7 @@ export const { loadIms, handleSignIn } = await (async () => {
 })();
 
 export { AEM_API };
+export const supportsInstanceWriteGuards = true;
 
 // ============================================================================
 // Public API
@@ -48,28 +49,28 @@ export { AEM_API };
 // preview/unPreview/publish/unPublish accept `path` as string or array (2+ -> bulk).
 // preview/publish also accept an optional `forceUpdate` flag.
 export const aem = {
-  getPreview: withArgs(({ org, site, path }) => callPath({
-    api: 'preview', org, site, path, method: 'GET',
+  getPreview: withArgs(({ org, site, path, requestContext }) => callPath({
+    api: 'preview', org, site, path, method: 'GET', requestContext,
   })),
 
   getPublish: withArgs(({ org, site, path }) => callPath({
     api: 'live', org, site, path, method: 'GET',
   })),
 
-  preview: withArgs(({ org, site, path, forceUpdate }) => callPath({
-    api: 'preview', org, site, path, method: 'POST', forceUpdate,
+  preview: withArgs(({ org, site, path, forceUpdate, requestContext }) => callPath({
+    api: 'preview', org, site, path, method: 'POST', forceUpdate, requestContext,
   })),
 
-  unPreview: withArgs(({ org, site, path }) => callPath({
-    api: 'preview', org, site, path, method: 'DELETE', includeDelete: true,
+  unPreview: withArgs(({ org, site, path, requestContext }) => callPath({
+    api: 'preview', org, site, path, method: 'DELETE', includeDelete: true, requestContext,
   })),
 
-  publish: withArgs(({ org, site, path, forceUpdate }) => callPath({
-    api: 'live', org, site, path, method: 'POST', forceUpdate,
+  publish: withArgs(({ org, site, path, forceUpdate, requestContext }) => callPath({
+    api: 'live', org, site, path, method: 'POST', forceUpdate, requestContext,
   })),
 
-  unPublish: withArgs(({ org, site, path }) => callPath({
-    api: 'live', org, site, path, method: 'DELETE', includeDelete: true,
+  unPublish: withArgs(({ org, site, path, requestContext }) => callPath({
+    api: 'live', org, site, path, method: 'DELETE', includeDelete: true, requestContext,
   })),
 };
 
@@ -306,7 +307,21 @@ export const source = {
     return source._saveDA(opts);
   }),
 
-  _saveHlx6: withArgs(async ({ org, site, path, body }) => {
+  create: withArgs(async ({
+    org, site, path, body, requestContext,
+  }) => {
+    if (!await isHlx6(org, site)) return new Response(null, { status: 501 });
+    const url = await getDaApiPath(SOURCE, org, site, path);
+    return daFetch({
+      url,
+      opts: { method: 'PUT', body, headers: { 'Content-Type': findContentType(path), 'If-None-Match': '*' } },
+      requestContext,
+    });
+  }),
+
+  _saveHlx6: withArgs(async ({
+    org, site, path, body, requestContext,
+  }) => {
     const url = await getDaApiPath(SOURCE, org, site, path);
     const opts = {
       method: 'POST',
@@ -316,7 +331,7 @@ export const source = {
     if (contentType) {
       opts.headers = { 'Content-Type': contentType };
     }
-    const resp = await daFetch({ url, opts });
+    const resp = await daFetch({ url, opts, requestContext });
     // hlx6 source save returns an empty body, whereas DA returns
     // { source: { contentUrl } }. Normalize the success case to that shape
     // so callers can read source.contentUrl uniformly across hlx5/hlx6.
@@ -330,7 +345,9 @@ export const source = {
       : resp;
   }),
 
-  _saveDA: withArgs(async ({ org, site, path, body }) => {
+  _saveDA: withArgs(async ({
+    org, site, path, body, requestContext,
+  }) => {
     const url = await getDaApiPath(SOURCE, org, site, path);
     const formData = new FormData();
     formData.append('data', new Blob([body], { type: findContentType(path) }));
@@ -339,7 +356,7 @@ export const source = {
       body: formData,
     };
     opts.body = formData;
-    return daFetch({ url, opts });
+    return daFetch({ url, opts, requestContext });
   }),
 
   // special method to upload media. for hlx6, this will use the api service's '/media' route,
@@ -391,9 +408,11 @@ export const source = {
     return daFetch({ url, opts: { method: 'HEAD' } });
   }),
 
-  delete: withArgs(async ({ org, site, path }) => {
+  delete: withArgs(async ({
+    org, site, path, requestContext,
+  }) => {
     const url = await getDaApiPath(SOURCE, org, site, path);
-    return daFetch({ url, opts: { method: 'DELETE' } });
+    return daFetch({ url, opts: { method: 'DELETE' }, requestContext });
   }),
 
   copy: withArgs(async ({
@@ -534,7 +553,9 @@ export const versions = {
     return daFetch({ url: `${DA_ADMIN}/versionsource/${org}/${site}/${versionId}` });
   }),
 
-  create: withArgs(async ({ org, site, path, operation, comment }) => {
+  create: withArgs(async ({
+    org, site, path, operation, comment, requestContext,
+  }) => {
     const hlx6 = await isHlx6(org, site);
     const url = await getDaApiPath(VERSIONS, org, site, path);
     const opts = { method: 'POST' };
@@ -543,11 +564,11 @@ export const versions = {
       const u = new URL(url);
       if (operation) u.searchParams.set('operation', operation);
       if (comment) u.searchParams.set('comment', comment);
-      return daFetch({ url: u.toString(), opts });
+      return daFetch({ url: u.toString(), opts, requestContext });
     }
     // Legacy DA accepts a { label } JSON body. Map comment -> label.
     if (comment) opts.body = JSON.stringify({ label: comment });
-    return daFetch({ url, opts });
+    return daFetch({ url, opts, requestContext });
   }),
 };
 
@@ -598,8 +619,19 @@ export const asText = (promise) => unwrap(promise, 'text');
 // Low-level fetch + backend selection
 // ============================================================================
 
-export const daFetch = async ({ url, opts = { method: 'GET' }, redirect = false }) => {
-  const { accessToken } = await loadIms();
+export const daFetch = async ({
+  url, opts = { method: 'GET' }, redirect = false, requestContext,
+}) => {
+  requestContext?.signal?.throwIfAborted();
+  const { accessToken, userId } = await loadIms();
+  requestContext?.signal?.throwIfAborted();
+  requestContext?.assertActive();
+  if (requestContext && userId !== requestContext.userId) {
+    throw new Error('The signed-in user changed. Nothing was changed.');
+  }
+  if (requestContext && new URL(url).origin !== requestContext.allowedOrigin) {
+    throw new Error('Instance operations cannot use a different backend.');
+  }
   if (!accessToken) {
     handleSignIn();
     return {};
@@ -618,7 +650,9 @@ export const daFetch = async ({ url, opts = { method: 'GET' }, redirect = false 
     }
   }
 
-  const resp = await fetch(url, opts);
+  const resp = await fetch(url, requestContext ? {
+    ...opts, signal: requestContext.signal, redirect: 'error',
+  } : opts);
   if (resp.status === 401 || resp.status === 403) {
     if (redirect) window.location = `${window.location.origin}/not-found`;
   }
@@ -818,18 +852,18 @@ function jsonOpts(method, payload) {
 // Array of length >= 2 routes to the bulk /* endpoint with { paths, delete? }.
 // `forceUpdate` is bulk-only (server ignores it on single-path).
 async function callPath({
-  api, org, site, path, method, includeDelete = false, forceUpdate,
+  api, org, site, path, method, includeDelete = false, forceUpdate, requestContext,
 }) {
   if (Array.isArray(path) && path.length >= 2) {
     const url = await getAemApiPath(api, org, site, '/*');
     const payload = { paths: path };
     if (includeDelete) payload.delete = true;
     if (forceUpdate) payload.forceUpdate = true;
-    return daFetch({ url, opts: jsonOpts('POST', payload) });
+    return daFetch({ url, opts: jsonOpts('POST', payload), requestContext });
   }
   const single = Array.isArray(path) ? path[0] : path;
   const url = await getAemApiPath(api, org, site, single);
-  return daFetch({ url, opts: { method } });
+  return daFetch({ url, opts: { method }, requestContext });
 }
 
 function toHlx6DaItem(parentPath, item) {

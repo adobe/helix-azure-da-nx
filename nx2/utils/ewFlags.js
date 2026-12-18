@@ -181,9 +181,10 @@ export async function isEwChatDisabled({ org, site }) {
 export async function getCoworkerConfig({ org, site }) {
   const flags = await getEWFlags({ org, site });
   return {
-    enabled: flags['ew.coworker'] === 'true',
+    enabled: flags['ew.coworker'] === 'true' || flags['ew.instanceTools'] === 'true',
     altHarness: !!flags['ew.altHarness'],
     activationKey: flags['ew.altHarness'] ?? null,
+    ...(flags['ew.instanceTools'] === 'true' ? { instanceTools: true } : {}),
   };
 }
 
