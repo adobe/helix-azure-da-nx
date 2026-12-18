@@ -74,6 +74,9 @@ export default function createInstanceTools({
   const pending = new Map();
   const response = async (promise) => {
     const result = await promise;
+    if (result?.status === 412) {
+      throw new Error('The document changed. Read the source again before requesting another write.');
+    }
     if (!result?.ok) throw new Error(`Instance request failed (${result?.status || 'no response'}).`);
     return result;
   };
@@ -103,9 +106,10 @@ export default function createInstanceTools({
       name: 'da_get_source',
       description: 'Read document source',
       readOnly: true,
-      run: async (args) => ({
-        content: await (await response(api.source.get({ ...scope, ...args }))).text(),
-      }),
+      run: async (args) => {
+        const result = await response(api.source.get({ ...scope, ...args }));
+        return { content: await result.text(), etag: result.headers.get('etag') };
+      },
     },
     {
       name: 'da_create_source',
@@ -119,13 +123,23 @@ export default function createInstanceTools({
     {
       name: 'da_update_source',
       description: 'Replace an existing document after reading it',
-      properties: { path: PATH, content: CONTENT },
-      required: ['path', 'content'],
+      properties: {
+        path: PATH,
+        content: CONTENT,
+        etag: { type: 'string', description: 'Exact quoted ETag returned by da_get_source.' },
+      },
+      required: ['path', 'content', 'etag'],
       run: async (args, assertActive, requestContext) => {
-        await response(api.source.get({ ...scope, path: args.path }));
+        if (!/^"[^"\r\n]+"$/.test(args.etag)) {
+          throw new Error('Read the source and supply its exact ETag before updating it.');
+        }
+        const current = await response(api.source.get({ ...scope, path: args.path }));
+        if (current.headers.get('etag') !== args.etag) {
+          throw new Error('The document changed. Read the source again before requesting another write.');
+        }
         await assertActive();
         return response(api.source.save({
-          ...scope, path: args.path, body: args.content, requestContext,
+          ...scope, path: args.path, body: args.content, etag: args.etag, requestContext,
         }));
       },
     },
@@ -258,14 +272,28 @@ export default function createInstanceTools({
       // An uncertain write after disconnect/reload must not run twice.
       storage.setItem(key, JSON.stringify({ signature: fingerprint, state: 'executing' }));
       let result;
+      let writeError;
+      const synchronizationErrors = [];
       try {
         result = await tool.run(args, assertActive, {
           userId, signal, assertActive: assertCurrent, allowedOrigin: new URL(api.AEM_API).origin,
         });
-      } finally {
-        // Even a lost response may have saved successfully. Read back; never retry the write.
+      } catch (error) {
+        writeError = error;
+      }
+      // Even a lost response may have saved successfully. Read back; never retry the write.
+      try {
         await editorWrite?.complete();
+      } catch (error) {
+        synchronizationErrors.push(error.message);
+      }
+      try {
         await editorWrite?.settle();
+      } catch (error) {
+        synchronizationErrors.push(error.message);
+      }
+      if (writeError) {
+        throw new Error([writeError.message, ...synchronizationErrors].join(' '));
       }
       const completion = {
         result: toolResult({
@@ -275,6 +303,11 @@ export default function createInstanceTools({
           org,
           site,
           path: args.path,
+          ...(synchronizationErrors.length && {
+            editorSynchronized: false,
+            synchronizationError: synchronizationErrors.join(' '),
+            message: 'The source operation succeeded. Reopen the editor before editing; do not repeat the write.',
+          }),
           editorUrl: `${origin}/edit#/${org}/${site}${args.path.replace(/\.html$/, '')}`,
         }),
       };

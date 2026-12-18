@@ -90,6 +90,15 @@ describe('api.js', () => {
       expect(lastCall().url).to.equal(`${AEM_API}/acme/sites/docs/source/new.html`);
     });
 
+    it('forwards a quoted ETag on conditional source updates', async () => {
+      await source.save({
+        org: 'acme', site: 'docs', path: '/page.html', body: '<p>New</p>', etag: '"read-etag"',
+      });
+      expect(lastCall().method).to.equal('POST');
+      expect(lastCall().headers['If-Match']).to.equal('"read-etag"');
+      expect(lastCall().headers['Content-Type']).to.equal('text/html');
+    });
+
     it('rejects redirects for guarded instance requests without changing ordinary fetches', async () => {
       const { fetch } = window;
       window.fetch = (url, opts) => {

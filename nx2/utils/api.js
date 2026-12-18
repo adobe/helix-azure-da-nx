@@ -320,7 +320,7 @@ export const source = {
   }),
 
   _saveHlx6: withArgs(async ({
-    org, site, path, body, requestContext,
+    org, site, path, body, etag, requestContext,
   }) => {
     const url = await getDaApiPath(SOURCE, org, site, path);
     const opts = {
@@ -331,6 +331,7 @@ export const source = {
     if (contentType) {
       opts.headers = { 'Content-Type': contentType };
     }
+    if (etag) opts.headers = { ...opts.headers, 'If-Match': etag };
     const resp = await daFetch({ url, opts, requestContext });
     // hlx6 source save returns an empty body, whereas DA returns
     // { source: { contentUrl } }. Normalize the success case to that shape

@@ -16,7 +16,7 @@ function setup() {
   const api = {
     AEM_API: 'https://api.live.eds.adobecqms.net',
     source: {
-      get: async () => new Response('<h1>Azure source</h1>'),
+      get: async () => new Response('<h1>Azure source</h1>', { headers: { etag: '"read-etag"' } }),
       save: write,
       create: write,
       delete: write,
@@ -41,7 +41,7 @@ function setup() {
     callId: 'call-1',
     sourceDocument: tools.catalog[0].sourceDocument,
     toolName,
-    arguments: args,
+    arguments: { ...(toolName === 'da_update_source' && { etag: '"read-etag"' }), ...args },
   });
   return {
     tools, frame, calls, api, context, options,
@@ -115,8 +115,90 @@ describe('Azure instance tools', () => {
     const { tools, frame } = setup();
     const read = await tools.handle(frame(), () => { throw new Error('Unexpected approval'); });
     expect(JSON.parse(read.result.content[0].text).content).to.equal('<h1>Azure source</h1>');
+    expect(JSON.parse(read.result.content[0].text).etag).to.equal('"read-etag"');
     const list = await tools.handle({ ...frame('da_list_sources', {}), callId: 'list' });
     expect(JSON.parse(list.result.content[0].text).continuationToken).to.equal('next');
+  });
+
+  it('requires the read ETag and forwards it without changing its quotes', async () => {
+    const { tools, frame, calls } = setup();
+    const request = frame('da_update_source', { path: '/page.html', content: 'New' });
+    const missing = { ...request, arguments: { path: '/page.html', content: 'New' } };
+    expect((await tools.handle(missing, () => true)).error.message).to.include('Invalid');
+    expect(calls).to.have.length(0);
+    const result = await tools.handle({ ...request, callId: 'with-etag' }, () => true);
+    expect(result.result.isError).to.be.false;
+    expect(calls[0].etag).to.equal('"read-etag"');
+  });
+
+  it('rejects stale reads and storage-level update conflicts instead of retrying', async () => {
+    const stale = setup();
+    stale.api.source.get = async () => new Response('Changed', { headers: { etag: '"new-etag"' } });
+    const first = await stale.tools.handle(stale.frame('da_update_source', {
+      path: '/page.html', content: 'Old draft',
+    }), () => true);
+    expect(first.error.message).to.include('Read the source again');
+    expect(stale.calls).to.have.length(0);
+    const concurrent = setup();
+    let writes = 0;
+    concurrent.api.source.save = async () => {
+      writes += 1;
+      return new Response(null, { status: 412 });
+    };
+    const second = await concurrent.tools.handle(concurrent.frame('da_update_source', {
+      path: '/page.html', content: 'Old draft',
+    }), () => true);
+    expect(second.error.message).to.include('Read the source again');
+    expect(writes).to.equal(1);
+  });
+
+  it('reports a completed deletion separately from a stale editor and caches that outcome', async () => {
+    const { tools, frame, calls, context, options } = setup();
+    Object.assign(context, { view: 'canvas', path: 'page' });
+    const steps = [];
+    const onWrite = ({ detail }) => detail.register(() => ({
+      assertActive() {},
+      complete: async () => { throw new Error('The source no longer exists'); },
+      settle: async () => steps.push('settled'),
+      release: () => steps.push('released'),
+    }));
+    document.addEventListener('nx-instance-source-write', onWrite);
+    try {
+      const request = frame('da_delete_source');
+      const result = await tools.handle(request, () => true);
+      const outcome = JSON.parse(result.result.content[0].text);
+      expect(outcome).to.include({ ok: true, status: 201, editorSynchronized: false });
+      expect(outcome.synchronizationError).to.include('no longer exists');
+      expect(steps).to.deep.equal(['settled', 'released']);
+      const replay = createInstanceTools(options);
+      expect(await replay.handle({ ...request, providerId: replay.providerId }, () => false))
+        .to.deep.equal(result);
+      expect(calls).to.have.length(1);
+    } finally {
+      document.removeEventListener('nx-instance-source-write', onWrite);
+    }
+  });
+
+  it('retains the write error and settles the preview when authoritative readback also fails', async () => {
+    const { tools, frame, api } = setup();
+    api.source.save = async () => { throw new Error('Connection lost'); };
+    const steps = [];
+    const onWrite = ({ detail }) => detail.register(() => ({
+      assertActive() {},
+      complete: async () => { throw new Error('Readback unavailable'); },
+      settle: async () => steps.push('settled'),
+      release: () => steps.push('released'),
+    }));
+    document.addEventListener('nx-instance-source-write', onWrite);
+    try {
+      const result = await tools.handle(frame('da_update_source', {
+        path: '/page.html', content: 'New',
+      }), () => true);
+      expect(result.error.message).to.include('Connection lost').and.include('Readback unavailable');
+      expect(steps).to.deep.equal(['settled', 'released']);
+    } finally {
+      document.removeEventListener('nx-instance-source-write', onWrite);
+    }
   });
 
   it('shows exact scope and never executes a declined write', async () => {

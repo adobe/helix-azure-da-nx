@@ -77,6 +77,14 @@ export default class InstanceChatController extends CoworkerChatController {
     return { ...super._clientContext(items), application: this._instanceTools.application };
   }
 
+  _onPermissionRequest(event) {
+    if (this._instanceConfirmation) {
+      this._deferredPermissionRequest = event;
+      return;
+    }
+    super._onPermissionRequest(event);
+  }
+
   _handleServerEvent(event) {
     if (event.type !== 'CLIENT_TOOL_REQUEST') {
       super._handleServerEvent(event);
@@ -93,17 +101,23 @@ export default class InstanceChatController extends CoworkerChatController {
       && this._episodeId === episodeId && ws === this._ws
       && ws?.readyState === WebSocket.OPEN;
     if (!this._instanceTools) return;
-    this._instanceTools.handle(event, (request) => new Promise((resolve) => {
-      if (!isActive() || this._instanceConfirmation) {
+    this._instanceTools.handle(event, (request) => new Promise((resolve, reject) => {
+      if (!isActive()) {
         resolve(false);
         return;
       }
-      this._instanceConfirmation = { callId: request.callId, resolve, ws };
+      if (this._instanceConfirmation || this._pendingPermission) {
+        reject(new Error('Another permission request is pending. Wait for it before requesting a write.'));
+        return;
+      }
       this._pendingPermission = {
         calls: [{
           toolCallId: request.callId, toolName: request.toolName, arguments: request.arguments,
         }],
         decisions: {},
+      };
+      this._instanceConfirmation = {
+        callId: request.callId, resolve, ws, permission: this._pendingPermission,
       };
       this._update();
     }), isActive, execution.signal).then((completion) => {
@@ -120,15 +134,19 @@ export default class InstanceChatController extends CoworkerChatController {
 
   async respondToPermission(toolCallId, approved) {
     const confirmation = this._instanceConfirmation;
-    if (!confirmation) return super.respondToPermission(toolCallId, approved);
-    if (confirmation.callId !== toolCallId) return undefined;
+    if (!confirmation || confirmation.callId !== toolCallId) {
+      return super.respondToPermission(toolCallId, approved);
+    }
     if (confirmation.ws !== this._ws || confirmation.ws?.readyState !== WebSocket.OPEN) {
       this._onSocketClose();
       return undefined;
     }
     this._instanceConfirmation = undefined;
     this._pendingPermission = undefined;
-    this._update();
+    const nativeRequest = this._deferredPermissionRequest;
+    this._deferredPermissionRequest = undefined;
+    if (nativeRequest) super._onPermissionRequest(nativeRequest);
+    else this._update();
     confirmation.resolve(approved === true);
     return undefined;
   }
@@ -136,18 +154,25 @@ export default class InstanceChatController extends CoworkerChatController {
   _cancelInstanceOperations() {
     this._instanceExecution?.abort();
     this._instanceExecution = undefined;
-    this._instanceConfirmation?.resolve(false);
+    const confirmation = this._instanceConfirmation;
+    if (confirmation && this._pendingPermission === confirmation.permission) {
+      this._pendingPermission = undefined;
+    }
+    confirmation?.resolve(false);
     this._instanceConfirmation = undefined;
   }
 
   _onSocketClose() {
     this._cancelInstanceOperations();
-    this._pendingPermission = undefined;
-    this._update();
+    const nativeRequest = this._deferredPermissionRequest;
+    this._deferredPermissionRequest = undefined;
+    if (nativeRequest) super._onPermissionRequest(nativeRequest);
+    else this._update();
   }
 
   _done() {
     this._cancelInstanceOperations();
+    this._deferredPermissionRequest = undefined;
     super._done();
   }
 

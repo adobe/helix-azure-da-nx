@@ -2,6 +2,8 @@ import { expect } from '@esm-bundle/chai';
 import sinon from 'sinon';
 import BaseChatController from '../../../../nx2/blocks/chat-ao/base-chat-controller.js';
 import InstanceChatController from '../../../../nx2/blocks/chat-ao/instance-chat-controller.js';
+import CoworkerChatController from '../../../../nx2/blocks/chat-ao/coworker-chat-controller.js';
+import { AO_EVENT, AO_FRAME } from '../../../../nx2/blocks/chat-ao/ao-constants.js';
 
 function deferred() {
   let resolve;
@@ -90,12 +92,96 @@ describe('instance chat registration', () => {
   });
 
   it('preserves the legacy connection path without a catalog', async () => {
-    controller._sessionInit = async () => undefined;
+    controller = new CoworkerChatController({ onUpdate() {} });
+    controller._connectionInfo = async () => ({ authFrame: { type: 'AUTH' }, wsBase: 'wss://ao.example' });
     const connecting = controller._ensureSocket();
     const socket = await created.promise;
     socket.open();
     await connecting;
     expect(socket.frames).to.deep.equal([{ type: 'AUTH' }]);
+  });
+});
+
+describe('instance and native permission coordination', () => {
+  let controller;
+  let frames;
+  let completed;
+  const nativeRequest = {
+    type: AO_EVENT.PERMISSION_REQUEST,
+    data: { turn_id: 'turn', pending_calls: [{ id: 'native', name: 'native-tool', arguments: {} }] },
+  };
+  const instanceRequest = {
+    type: 'CLIENT_TOOL_REQUEST', callId: 'instance', toolName: 'da_create_source', arguments: {},
+  };
+
+  beforeEach(() => {
+    frames = [];
+    completed = deferred();
+    controller = new InstanceChatController({ onUpdate() {} });
+    controller._ws = {
+      readyState: WebSocket.OPEN,
+      send(raw) {
+        const frame = JSON.parse(raw);
+        frames.push(frame);
+        if (frame.type === 'CLIENT_TOOL_RESULT') completed.resolve(frame);
+      },
+    };
+    controller._episodeId = 'episode';
+    controller._ensureSocket = async () => { controller._ws.readyState = WebSocket.OPEN; };
+    controller._instanceTools = {
+      async handle(event, confirm) {
+        try {
+          return { result: { approved: await confirm(event) } };
+        } catch (error) {
+          return { error: { message: error.message } };
+        }
+      },
+    };
+  });
+
+  afterEach(() => {
+    controller._ws = null;
+    controller.destroy();
+  });
+
+  it('preserves a native prompt on disconnect and resumes its answer', async () => {
+    controller._handleServerEvent(nativeRequest);
+    const permission = controller._pendingPermission;
+    controller._ws.readyState = WebSocket.CLOSED;
+    controller._onSocketClose();
+    expect(controller._pendingPermission).to.equal(permission);
+    await controller.respondToPermission('native', true);
+    expect(frames[0].type).to.equal(AO_FRAME.RESUME);
+    expect(frames[0].data.decisions.native.approved).to.be.true;
+  });
+
+  it('defers a native prompt until the visible instance confirmation is answered', async () => {
+    controller._handleServerEvent(instanceRequest);
+    controller._handleServerEvent(nativeRequest);
+    expect(controller._pendingPermission.calls[0].toolCallId).to.equal('instance');
+    await controller.respondToPermission('instance', true);
+    expect(controller._pendingPermission.calls[0].toolCallId).to.equal('native');
+    await controller.respondToPermission('native', false);
+    expect((await completed.promise).result.approved).to.be.true;
+    const response = frames.find((frame) => frame.type === AO_FRAME.PERMISSION_RESPONSE);
+    expect(response.decisions.native.approved).to.be.false;
+  });
+
+  it('reports a busy prompt without claiming a user rejection or replacing native approval', async () => {
+    controller._handleServerEvent(nativeRequest);
+    controller._handleServerEvent(instanceRequest);
+    const response = await completed.promise;
+    expect(response.error.message).to.include('Another permission request');
+    expect(response.error.message).not.to.include('declined');
+    expect(controller._pendingPermission.calls[0].toolCallId).to.equal('native');
+  });
+
+  it('restores a queued native prompt when the instance confirmation disconnects', () => {
+    controller._handleServerEvent(instanceRequest);
+    controller._handleServerEvent(nativeRequest);
+    controller._onSocketClose();
+    expect(controller._instanceConfirmation).to.be.undefined;
+    expect(controller._pendingPermission.calls[0].toolCallId).to.equal('native');
   });
 });
 

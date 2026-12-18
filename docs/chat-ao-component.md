@@ -41,6 +41,11 @@ are required to prevent overwriting an existing page. Uncertain writes are not
 automatically retried after a reload. Instance mode deliberately starts fresh
 and does not resume commercial episode histories.
 
+Reads return the source ETag. Updates require that exact quoted ETag and use
+`If-Match`, enforced atomically by Azure storage; a conflict requires a new read
+and approval. Native AO permission prompts survive disconnects and wait behind
+an active instance confirmation rather than replacing it.
+
 Source mutations use the `nx-instance-source-write` in-page editor handshake.
 An active canvas must provide a synchronized source editor; missing support or
 unsaved edits block the write. The matching DA-live integration locks the clean
@@ -48,6 +53,9 @@ editor, reads back authoritative source even after an uncertain response, and
 waits for the Layout bridge's render acknowledgement. A failed readback leaves
 the stale buffer read-only rather than allowing it to overwrite saved source.
 Loading matching DA-live changes is required; publishing a draft is not.
+If the source operation succeeds but readback or rendering fails, the tool
+reports the confirmed write separately from the synchronization warning and
+caches that outcome. Reopen the protected editor instead of repeating the write.
 
 AO REST requests use the Azure API's `/_coworker/{target}` proxy in this mode;
 AO WebSockets still connect directly to the user's resolved Adobe AO endpoint.
