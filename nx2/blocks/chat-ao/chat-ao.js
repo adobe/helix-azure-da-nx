@@ -15,6 +15,7 @@ import { loadStyle, hashChange } from '../../utils/utils.js';
 import { loadSiteConfig } from '../chat/utils/api.js';
 import CoworkerChatController from './coworker-chat-controller.js';
 import CmaChatController from './cma-chat-controller.js';
+import InstanceChatController from './instance-chat-controller.js';
 import { getCoworkerConfig } from '../../utils/ewFlags.js';
 import { fetchResolvedManifestId } from './utils/manifest.js';
 import {
@@ -106,10 +107,13 @@ export default class NxChatAo extends LitElement {
     this._loadConfig();
   }
 
-  _applyHarnessConfig({ key = null, altHarness = false, activationKey = null } = {}) {
+  _applyHarnessConfig({
+    key = null, altHarness = false, activationKey = null, instanceTools = false,
+  } = {}) {
     this._harnessConfigKey = key;
     this._altHarness = !!altHarness;
     this._activationKey = activationKey;
+    this._instanceTools = instanceTools === true;
     this._flagsReady = true;
     this._initController();
   }
@@ -125,8 +129,10 @@ export default class NxChatAo extends LitElement {
     if (this._harnessConfigKey !== key) {
       // ew.altHarness selects the CMA bridge harness; its value is the
       // activation key that authorizes/routes the chat socket to the bridge.
-      const { altHarness, activationKey } = await getCoworkerConfig({ org, site });
-      this._applyHarnessConfig({ key, altHarness, activationKey });
+      const { altHarness, activationKey, instanceTools } = await getCoworkerConfig({ org, site });
+      this._applyHarnessConfig({
+        key, altHarness, activationKey, instanceTools,
+      });
       return;
     }
     this._initController();
@@ -157,8 +163,9 @@ export default class NxChatAo extends LitElement {
     if (!this.isConnected || !this._flagsReady || !this._context?.org || !this._context?.site) {
       return;
     }
-    const Controller = this._altHarness ? CmaChatController : CoworkerChatController;
-    if (this._controller instanceof Controller) {
+    let Controller = this._altHarness ? CmaChatController : CoworkerChatController;
+    if (this._instanceTools) Controller = InstanceChatController;
+    if (this._controller?.constructor === Controller) {
       this._controller.setActivationKey?.(this._activationKey);
       return;
     }

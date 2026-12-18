@@ -33,12 +33,15 @@ async function resolveAoChatConfig() {
     };
   }
 
-  const { enabled, altHarness, activationKey } = await getCoworkerConfig({ org, site });
+  const {
+    enabled, altHarness, activationKey, instanceTools,
+  } = await getCoworkerConfig({ org, site });
   return {
     useAoChat: query === 'true' || enabled,
     key,
     altHarness,
     activationKey,
+    instanceTools,
   };
 }
 
@@ -53,11 +56,12 @@ export async function loadChat() {
     key,
     altHarness,
     activationKey,
+    instanceTools,
   } = await resolveAoChatConfig();
   if (enabled) {
     await import('../blocks/chat-ao/chat-ao.js');
     const chat = document.createElement('nx-chat-ao');
-    chat.harnessConfig = { key, altHarness, activationKey };
+    chat.harnessConfig = { key, altHarness, activationKey, instanceTools };
     return chat;
   }
   await import('../blocks/chat/chat.js');

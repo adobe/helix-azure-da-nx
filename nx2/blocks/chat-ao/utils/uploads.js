@@ -1,5 +1,7 @@
 import { loadIms } from '../../../utils/ims.js';
 import { AO_HTTP_BASE, AO_WS_BASE } from '../ao-constants.js';
+import { AEM_API, hashChange } from '../../../utils/utils.js';
+import { getCoworkerConfig } from '../../../utils/ewFlags.js';
 
 export function getOrgId(projectedProductContext) {
   return projectedProductContext?.find((p) => p.prodCtx?.owningEntity)?.prodCtx.owningEntity;
@@ -33,8 +35,16 @@ export function resolveAoWsBase(projectedProductContext) {
 export async function aoContext() {
   const { accessToken, userId, projectedProductContext } = await loadIms();
   const tenantId = getOrgId(projectedProductContext);
+  let context;
+  const unsubscribe = hashChange.subscribe((value) => { context = value; });
+  unsubscribe();
+  const instanceTools = context?.org && context?.site
+    && (await getCoworkerConfig(context)).instanceTools;
+  const directBase = resolveAoHttpBase(projectedProductContext);
+  const target = new URL(directBase).hostname.match(/^agent-orchestrator-((?:prod|stage)-[a-z]{2,8}\d{1,2})\.adobe\.io$/)?.[1];
+  if (instanceTools && !target) throw new Error('Unsupported AO instance proxy target.');
   return {
-    base: resolveAoHttpBase(projectedProductContext),
+    base: instanceTools ? `${AEM_API}/_coworker/${target}` : directBase,
     tenantId,
     userId,
     headers: {

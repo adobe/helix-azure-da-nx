@@ -58,11 +58,18 @@ export default class BaseChatController {
     this._streaming = '';
     this._episodes = [];
     this._skills = [];
+    this._operation = 0;
   }
 
   setContext(context) {
     this._context = context;
   }
+
+  _sessionInit() { return undefined; }
+
+  _clientContext(items) { return buildClientContext(this._context, items); }
+
+  _onSocketClose() {}
 
   _update() {
     this._onUpdate({
@@ -165,6 +172,7 @@ export default class BaseChatController {
 
   startNewEpisode() {
     if (this._blockedByActiveTurn) return;
+    this._operation += 1;
     this._ws?.close();
     this._ws = null;
     this._episodeId = undefined;
@@ -202,11 +210,12 @@ export default class BaseChatController {
 
   // Coalesces concurrent callers onto one in-flight connection attempt.
   async _ensureSocket() {
-    if (this._ws?.readyState === WebSocket.OPEN) return;
+    if (this._destroyed) throw new DOMException('Session closed', 'AbortError');
     if (this._connecting) {
       await this._connecting;
       return;
     }
+    if (this._ws?.readyState === WebSocket.OPEN) return;
 
     this._connecting = this._connect();
     try {
@@ -217,11 +226,22 @@ export default class BaseChatController {
   }
 
   async _connect() {
+    const { org, site } = this._context ?? {};
     const { authFrame, wsBase } = await this._connectionInfo();
+    const sessionInit = await this._sessionInit();
+    if (this._destroyed) throw new DOMException('Session closed', 'AbortError');
+    if (org !== this._context?.org || site !== this._context?.site) {
+      throw new DOMException('Active site changed while connecting', 'AbortError');
+    }
 
     await new Promise((resolve, reject) => {
       const ws = new WebSocket(`${wsBase}/ws/sessions/${this._episodeId ?? 'new'}`);
       this._ws = ws;
+      let ready = false;
+      const timeout = sessionInit && setTimeout(() => {
+        reject(new Error('AO instance tools did not become ready.'));
+        ws.close();
+      }, 30000);
 
       // Guards against a stale socket if clear()/a later _ensureSocket() call replaces it.
       const isCurrent = () => this._ws === ws;
@@ -229,7 +249,11 @@ export default class BaseChatController {
       ws.addEventListener('open', () => {
         if (!isCurrent()) return;
         ws.send(JSON.stringify(authFrame));
-        resolve();
+        if (sessionInit) ws.send(JSON.stringify(sessionInit));
+        else {
+          ready = true;
+          resolve();
+        }
       });
 
       ws.addEventListener('message', (event) => {
@@ -241,15 +265,29 @@ export default class BaseChatController {
           return;
         }
         this._handleServerEvent(data);
+        if (sessionInit && data.type === AO_EVENT.SESSION_READY) {
+          ready = true;
+          clearTimeout(timeout);
+          resolve();
+        } else if (sessionInit && !ready
+          && [AO_EVENT.ERROR_CONNECTION, AO_EVENT.ERROR_SESSION].includes(data.type)) {
+          clearTimeout(timeout);
+          reject(new Error(data.message ?? data.data?.message ?? 'AO instance tools were rejected.'));
+          ws.close();
+        }
       });
 
       ws.addEventListener('close', () => {
+        clearTimeout(timeout);
+        if (!ready) reject(new Error('AO WebSocket closed before becoming ready.'));
         if (!isCurrent()) return;
+        this._onSocketClose();
         this._ws = null;
-        if (this._shouldReattachOnClose()) this._recoverFromClose();
+        if (ready && this._shouldReattachOnClose()) this._recoverFromClose();
       });
 
       ws.addEventListener('error', () => {
+        clearTimeout(timeout);
         if (!isCurrent()) return;
         reject(new Error('AO WebSocket error'));
       });
@@ -486,6 +524,7 @@ export default class BaseChatController {
   }
 
   stop() {
+    this._operation += 1;
     this._interrupting = true;
     if (this._ws?.readyState === WebSocket.OPEN) {
       this._ws.send(JSON.stringify({ type: AO_FRAME.INTERRUPT }));
@@ -588,6 +627,8 @@ export default class BaseChatController {
   async sendMessage(message, items = [], attachments = []) {
     if (!message || (this._thinking && !this._pendingPlanApproval)) return;
     this._interrupting = false;
+    this._operation += 1;
+    const operation = this._operation;
 
     const selectionContext = buildSelectionContext(items);
     const attachmentsMeta = buildAttachmentsMeta(attachments);
@@ -613,6 +654,7 @@ export default class BaseChatController {
       const { manifestId, debugMode } = await this._resolveManifest();
 
       await this._ensureSocket();
+      if (operation !== this._operation || this._destroyed || this._interrupting) return;
       this._ws.send(JSON.stringify({
         type: AO_FRAME.USER_INPUT,
         text: `${buildFailedUploadsText(failed)}${message}`,
@@ -620,14 +662,15 @@ export default class BaseChatController {
         debugMode,
         clientMessageId,
         ...(artifactIds.length && { attachments: artifactIds }),
-        client_context: buildClientContext(this._context, items),
+        client_context: this._clientContext(items),
       }));
     } catch (err) {
-      this._pushError(err);
+      if (operation === this._operation && !this._destroyed) this._pushError(err);
     }
   }
 
   destroy() {
+    this._operation += 1;
     this._destroyed = true;
     this._ws?.close();
   }

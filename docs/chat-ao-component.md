@@ -18,6 +18,57 @@ so callers — including the `PANEL_EVENT.OPEN`/DA SDK `actions.setPrompt`
 paths documented there — don't need to know which element they got, and
 don't need to query for it either.
 
+## Azure instance routing (opt-in)
+
+Normal chat is unchanged unless the site's flags explicitly set
+`ew.instanceTools=true`. Instance mode selects a separate controller, uses
+the supported `cx-coworker` manifest, and registers its browser-side content-tool
+catalog with `SESSION_INIT` before sending input. An unsupported registration
+fails rather than sending input without the registered tools.
+
+No separately provisioned manifest or model service is required. If explicitly
+set, `ew.coworkerManifest` must be `cx-coworker`; alternate harnesses are not
+supported in instance mode. The application context and tool descriptions direct
+Coworker to the instance tools, but do not constitute a server-side policy
+disabling native commercial tools. Verify the actual tool calls and destinations;
+a correctly displayed editor link does not prove isolation.
+
+The configured `AEM_API` must be the Azure instance backend. Content tools bind
+to the active organization, site, and signed-in user. Writes require approval
+showing that scope, reject redirects, and stop on account/site changes or
+cancellation. Creation uses conditional PUT; the matching API-service changes
+are required to prevent overwriting an existing page. Uncertain writes are not
+automatically retried after a reload. Instance mode deliberately starts fresh
+and does not resume commercial episode histories.
+
+Reads return the source ETag. Updates require that exact quoted ETag and use
+`If-Match`, enforced atomically by Azure storage; a conflict requires a new read
+and approval. Native AO permission prompts survive disconnects and wait behind
+an active instance confirmation rather than replacing it.
+
+Source mutations use the `nx-instance-source-write` in-page editor handshake.
+An active canvas must provide a synchronized source editor; missing support or
+unsaved edits block the write. The matching DA-live integration locks the clean
+editor, reads back authoritative source even after an uncertain response, and
+waits for the Layout bridge's render acknowledgement. A failed readback leaves
+the stale buffer read-only rather than allowing it to overwrite saved source.
+Loading matching DA-live changes is required; publishing a draft is not.
+If the source operation succeeds but readback or rendering fails, the tool
+reports the confirmed write separately from the synchronization warning and
+caches that outcome. Reopen the protected editor instead of repeating the write.
+
+AO REST requests use the Azure API's `/_coworker/{target}` proxy in this mode;
+AO WebSockets still connect directly to the user's resolved Adobe AO endpoint.
+The proxy remains disabled until its operator configures
+`HLX_COWORKER_ORIGINS` and `HLX_COWORKER_AO_TARGETS`; see the API service's
+`settings.md`. It forwards the user's AO credentials, not privileged service
+credentials, and never proxies content writes.
+
+Deploy matching frontend/API changes before enabling
+the flag on a test site. Verify a scratch document's actual Azure source,
+version, preview, and live destinations, not just links in chat. No live
+configuration or deployment is implied by these source changes.
+
 ## Session warming
 
 `AoChatController.warmSession()` (`ao-controller.js`) kicks the current
